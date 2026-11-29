@@ -2,6 +2,8 @@
 
 ## 0.48.3 - Unreleased
 
+- Auth: `auth service-account status` now identifies a service-account key whose keyring entry disappeared and suggests checking the configured keyring or storing the original JSON again with `gog auth service-account set <email> --key <original.json> --keyring`, instead of recommending OAuth login. (#1352) — thanks @coygeek.
+
 ## 0.48.2 - 2026-11-28
 
 **Highlights:** Large Gmail searches now wait out Google's per-minute quota instead of failing, and automatic reauthorization no longer stalls at a Google Ads passkey prompt.

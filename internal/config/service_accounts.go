@@ -319,6 +319,22 @@ func (s *ServiceAccountStore) secrets() (ServiceAccountSecrets, error) {
 	return store, nil
 }
 
+// ServiceAccountKeyMissingError marks a service account whose file still holds a
+// keyring reference, but the keyring no longer has the entry it names. Cause
+// retains the original keyring error so errors.Is and exit-code classification
+// keep recognizing the missing entry.
+type ServiceAccountKeyMissingError struct {
+	Cause error
+}
+
+func (e *ServiceAccountKeyMissingError) Error() string {
+	return "service account key is missing from the keyring"
+}
+
+func (e *ServiceAccountKeyMissingError) Unwrap() error {
+	return e.Cause
+}
+
 // ResolveKey returns the key JSON for the contents of a service account file: the contents themselves,
 // or the key in the keyring when the file holds only a reference to it.
 func (s *ServiceAccountStore) ResolveKey(data []byte) ([]byte, error) {
@@ -334,6 +350,9 @@ func (s *ServiceAccountStore) ResolveKey(data []byte) ([]byte, error) {
 
 	data, err = store.GetSecret(key)
 	if err != nil {
+		if errors.Is(err, keyring.ErrKeyNotFound) {
+			return nil, fmt.Errorf("read service account key from keyring: %w", &ServiceAccountKeyMissingError{Cause: err})
+		}
 		return nil, fmt.Errorf("read service account key from keyring: %w", err)
 	}
 

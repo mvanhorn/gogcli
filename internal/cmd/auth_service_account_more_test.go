@@ -2,12 +2,16 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/99designs/keyring"
+
 	"github.com/openclaw/gogcli/internal/config"
+	"github.com/openclaw/gogcli/internal/secrets"
 )
 
 func TestAuthServiceAccountSet_AndList_Text(t *testing.T) {
@@ -365,4 +369,79 @@ func TestAuthServiceAccountSet_KeyringStoresNoKeyOnDisk(t *testing.T) {
 	if !strings.Contains(out, "client_email\tsvc@example.com") {
 		t.Fatalf("status does not read the key from the keyring: %q", out)
 	}
+
+	// A reference that outlives its keyring entry is a service-account problem:
+	// status must explain it and suggest service-account recovery, not OAuth login.
+	delete(store.secrets, ref.Key)
+
+	missing := executeWithTestRuntime(t, []string{"auth", "service-account", "status", "user@example.com"}, runtime)
+	if missing.err == nil {
+		t.Fatal("expected status error for a missing keyring entry")
+	}
+	if missing.stdout != "" {
+		t.Fatalf("status error wrote to stdout: %q", missing.stdout)
+	}
+	if got := ExitCode(missing.err); got != exitCodeAuthRequired {
+		t.Fatalf("ExitCode = %d, want %d (err=%v)", got, exitCodeAuthRequired, missing.err)
+	}
+	if !errors.Is(missing.err, keyring.ErrKeyNotFound) {
+		t.Fatalf("error lost the keyring not-found cause: %v", missing.err)
+	}
+	if !strings.Contains(missing.stderr, "gog auth service-account set <email> --key <original.json> --keyring") {
+		t.Fatalf("missing service-account recovery advice: %q", missing.stderr)
+	}
+	if strings.Contains(missing.stderr, "gog auth add") {
+		t.Fatalf("status recommended OAuth login for a service account: %q", missing.stderr)
+	}
+
+	setup := executeWithTestRuntime(t, []string{"auth", "service-account", "status", "unconfigured@example.com"}, runtime)
+	if setup.err != nil {
+		t.Fatalf("status without a reference: %v", setup.err)
+	}
+	if !strings.Contains(setup.stdout, "hint\tgog auth service-account set unconfigured@example.com --key <service-account.json>") {
+		t.Fatalf("missing setup hint: %q", setup.stdout)
+	}
+
+	_ = captureStdout(t, func() {
+		_ = captureStderr(t, func() {
+			if err := executeWithRuntime([]string{"auth", "service-account", "set", "user@example.com", "--key", keyPath, "--keyring"}, runtime); err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+		})
+	})
+
+	restored := executeWithTestRuntime(t, []string{"auth", "service-account", "status", "user@example.com"}, runtime)
+	if restored.err != nil {
+		t.Fatalf("restored status: %v", restored.err)
+	}
+	for _, want := range []string{"exists\ttrue", "stored\ttrue"} {
+		if !strings.Contains(restored.stdout, want) {
+			t.Fatalf("restored status missing %q: %q", want, restored.stdout)
+		}
+	}
+
+	// A keyring that fails to read for another reason keeps its backend error.
+	runtime.Auth.OpenSecretStore = func() (secrets.SecretStore, error) {
+		return &errorSecretsStore{err: errors.New("keychain locked")}, nil
+	}
+	backend := executeWithTestRuntime(t, []string{"auth", "service-account", "status", "user@example.com"}, runtime)
+	if backend.err == nil {
+		t.Fatal("expected status error when the keyring fails to read")
+	}
+	if !strings.Contains(backend.stderr, "keychain locked") {
+		t.Fatalf("backend read error not preserved: %q", backend.stderr)
+	}
+	if strings.Contains(backend.stderr, "gog auth service-account set") {
+		t.Fatalf("backend read error received missing-key advice: %q", backend.stderr)
+	}
 }
+
+type errorSecretsStore struct {
+	err error
+}
+
+func (s *errorSecretsStore) SetSecret(string, []byte) error { return s.err }
+func (s *errorSecretsStore) GetSecret(string) ([]byte, error) {
+	return nil, s.err
+}
+func (s *errorSecretsStore) DeleteSecret(string) error { return s.err }

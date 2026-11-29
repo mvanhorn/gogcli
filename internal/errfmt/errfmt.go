@@ -88,6 +88,11 @@ func Format(err error) string {
 		)
 	}
 
+	var saKeyErr *config.ServiceAccountKeyMissingError
+	if errors.As(err, &saKeyErr) {
+		return "Service account key not found in keyring (the stored reference names a keyring entry that is missing). Check the configured keyring, or run: gog auth service-account set <email> --key <original.json> --keyring"
+	}
+
 	if errors.Is(err, keyring.ErrKeyNotFound) {
 		return "Secret not found in keyring (refresh token missing). Run: gog auth add <email>"
 	}
